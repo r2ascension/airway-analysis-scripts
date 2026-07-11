@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo_root="$(git rev-parse --show-toplevel)"
+if [[ "$repo_root" != "/home/h2048/script" ]]; then
+  printf 'ERROR: expected /home/h2048/script, found %s\n' "$repo_root" >&2
+  exit 1
+fi
+
+if [[ -n "$(git status --porcelain)" ]]; then
+  printf 'ERROR: worktree is not clean; commit or stash changes before pull.\n' >&2
+  exit 1
+fi
+
+GIT_LFS_SKIP_SMUDGE=1 git pull --ff-only
+printf 'UPDATE_OK branch=%s\n' "$(git branch --show-current)"
+

@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo_root="$(git rev-parse --show-toplevel)"
+if [[ "$repo_root" != "/home/h2048/script" ]]; then
+  printf 'ERROR: expected /home/h2048/script, found %s\n' "$repo_root" >&2
+  exit 1
+fi
+
+if [[ -n "$(git status --porcelain)" ]]; then
+  printf 'ERROR: worktree is not clean; commit changes before push.\n' >&2
+  exit 1
+fi
+
+"$repo_root/bin/repo-preflight"
+"$repo_root/bin/lfs-curl-push"
+git push --no-verify origin "$(git branch --show-current)"

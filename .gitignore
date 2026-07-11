@@ -1,0 +1,31 @@
+# Secrets and workstation-specific state
+.env
+.env.*
+!.env.example
+.claude/
+.vscode/
+
+# Python and notebook caches
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+
+# Nested repositories must never become submodules or embedded repositories.
+**/.git/
+
+# Generated analysis artifacts and runtime output
+*.log
+*.pdf
+*.rds
+*.RData
+*.Rhistory
+*.h5ad
+*.h5
+*.loom
+*.csv
+dotplot_csv/
+results_pipeline_A/
+results_pipeline_B/
+results_pipeline_C/
+results_pipeline_D/
+

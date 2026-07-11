@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo_root="$(git rev-parse --show-toplevel)"
+if [[ "$repo_root" != "/home/h2048/script" ]]; then
+  printf 'ERROR: expected /home/h2048/script, found %s\n' "$repo_root" >&2
+  exit 1
+fi
+
+command -v git-lfs >/dev/null || {
+  printf 'ERROR: git-lfs is required and must be on PATH.\n' >&2
+  exit 1
+}
+
+if find . -mindepth 2 -type d -name .git -print -quit | grep -q .; then
+  printf 'ERROR: nested .git directory detected.\n' >&2
+  exit 1
+fi
+
+git check-ignore -q .env || {
+  printf 'ERROR: .env is not ignored.\n' >&2
+  exit 1
+}
+
+if git ls-files | grep -Eq '(^|/)(\.env|\.env\.[^/]+)$'; then
+  printf 'ERROR: a real environment file is tracked.\n' >&2
+  exit 1
+fi
+
+secret_paths="$(git grep -I -l -E 'sk-[A-Za-z0-9_-]{20,}' || true)"
+if [[ -n "$secret_paths" ]]; then
+  printf 'ERROR: possible API token found in tracked source:\n%s\n' "$secret_paths" >&2
+  exit 1
+fi
+
+git diff --check
+git diff --cached --check
+git lfs fsck
+printf 'PRECHECK_OK root=%s\n' "$repo_root"

@@ -1,0 +1,4 @@
+# Notebooks are retained for provenance but excluded from ordinary clone/pull
+# until a user explicitly runs `git lfs pull`.
+*.ipynb filter=lfs diff=lfs merge=lfs -text
+

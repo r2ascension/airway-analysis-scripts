@@ -1,0 +1,338 @@
+#!/usr/bin/env python3
+"""Generate per-lineage obs inventory markdown files from extracted JSON."""
+import json, os
+from datetime import datetime
+
+OUTDIR = "/home/h2048/docs/experiments/obs_inventory"
+os.makedirs(OUTDIR, exist_ok=True)
+
+# Load both JSON files
+with open("/home/h2048/data/py/20260628/obs_healthy_20260628.json") as f:
+    healthy = json.load(f)
+with open("/home/h2048/data/py/20260628/obs_disease_allcells_20260628.json") as f:
+    disease = json.load(f)
+
+ALL = {**healthy, **disease}
+
+# --- Category definitions ---
+CATEGORIES = {
+    "allcells": {
+        "title": "All-cells L1",
+        "files": ["allcells_l1_latest", "allcells_l1_current"],
+        "description": "全细胞 L1 级别注释的 all-cells h5ad 文件（健康图谱入口层）。",
+    },
+    "bcell": {
+        "title": "B Cell",
+        "files": ["bcell_healthy", "bcell_disease"],
+        "description": "B 细胞 lineage，包含健康主 atlas 和疾病扩展 merged/scHPL 版本。",
+    },
+    "tnk": {
+        "title": "T/NK Cell",
+        "files": ["tnk_healthy", "tnk_disease"],
+        "description": "T/NK 细胞 lineage，包含健康主 atlas 和疾病扩展 merged 版本（旧版 fallback）。",
+    },
+    "myeloid": {
+        "title": "Myeloid Cell",
+        "files": ["myeloid_healthy", "myeloid_disease"],
+        "description": "Myeloid 细胞 lineage，包含健康主 atlas 和疾病扩展 merged 版本（旧版 fallback）。",
+    },
+    "epithelial": {
+        "title": "Epithelial Cell",
+        "files": ["epi_healthy", "epi_disease"],
+        "description": "上皮细胞 lineage，包含健康主 atlas（20260531 cleaned+L3 refined）和疾病扩展 merged/scHPL 版本。",
+    },
+    "stromal": {
+        "title": "Stromal (Endothelial / Fibroblast / SMC-Pericyte)",
+        "files": ["endo_healthy", "fibro_healthy", "smc_healthy"],
+        "description": "Stromal 三大分支：Endothelial、Fibroblast、SMC/Pericyte/Neuron-like（仅健康主 atlas）。",
+    },
+}
+
+FILE_LABELS = {
+    "allcells_l1_latest": "all-cells L1 (最新, 20260524)",
+    "allcells_l1_current": "all-cells L1 (当前 downstream 默认, 20260319)",
+    "bcell_healthy": "B cell 健康主 atlas (20260508)",
+    "bcell_disease": "B cell 疾病扩展 merged/scHPL (20260523)",
+    "tnk_healthy": "T/NK 健康主 atlas (20260508)",
+    "tnk_disease": "T/NK 疾病扩展 merged v2.3 (20260318)",
+    "myeloid_healthy": "Myeloid 健康主 atlas (20260416)",
+    "myeloid_disease": "Myeloid 疾病扩展 merged v2.1 (20260308)",
+    "epi_healthy": "Epithelial 健康主 atlas (20260531 cleaned+L3 refined)",
+    "epi_disease": "Epithelial 疾病扩展 merged/scHPL (20260523)",
+    "endo_healthy": "Stromal - Endothelial 健康主 atlas (20260508)",
+    "fibro_healthy": "Stromal - Fibroblast 健康主 atlas (20260414)",
+    "smc_healthy": "Stromal - SMC/Pericyte/Neuron-like 健康主 atlas (20260414)",
+}
+
+# Semantic family tagging
+FAMILY_KEYWORDS = {
+    "canonical_annotation": ["cell_type_L", "cell_type_scanvi", "cell_type_celltypist", "cell_type_final",
+                              "cell_type_expert", "cell_type_manual", "cell_type_combined", "cd4_cd8_type"],
+    "scanvi": ["scanvi_", "L2_scanvi", "L3_scanvi", "_scvi_", "labels_for_scanvi"],
+    "celltypist": ["celltypist_", "cell_type_celltypist"],
+    "original_annotation": ["original_ann_", "ann_level", "ann_finest", "ann_coarse", "Annotation",
+                            "BroadCellType", "CellType", "cellType", "Cell_Type_L", "cell_type_level",
+                            "predicted_labels", "reannotation_type", "cell_state", "cell_ann_me"],
+    "tissue_sample": ["tissue", "donor_id", "donorID", "sample", "orig.ident", "barcode", "cell_id",
+                      "condition", "lung_condition", "diaglocation", "COVID", "status",
+                      "smoking", "Smoker", "fresh_or_frozen", "suspension_type",
+                      "age", "sex", "BMI", "ethnicity", "mixed_ancestry",
+                      "development_stage", "organism", "assay", "reference_genome",
+                      "sequencing_platform", "Kit_version", "plateID", "dataset", "study",
+                      "method", "batch", "_source_batch", "cDate", "cause_of_death",
+                      "First_symptoms", "Positive_test", "Group", "For_MASC", "Location",
+                      "location", "subject_type", "Source", "anatomical_region",
+                      "alveolar_to_interstitial"],
+    "disease_specific": ["data_source", "cell_type_query_original", "cell_type_mapped",
+                          "cell_type_final", "disease", "COVID_severity",
+                          "Cell_type_annotation_level", "cell_type__ontology_label",
+                          "ace2", "biosample_type", "cellLabel", "target_cell", "specialcells",
+                          "data_type", "filtered_or_not", "filtered_or_raw", "frozen_or_fresh",
+                          "is_living", "is_primary_data", "paired_ends", "platform",
+                          "read_length", "emptydrops_filtered", "seqwell_method",
+                          "organ", "geographical_region", "species",
+                          "organism_age__unit", "polyp", "library_preparation_protocol",
+                          "sequencing_instrument_manufacturer_model", "gsm_id", "GEO", "NAME",
+                          "scanvi_label_existing_cleaned", "mapping_confidence", "mapping_margin",
+                          "CellID", "V40", "V41", "nCount_RNA_restored", "nFeature_RNA_restored",
+                          "reference.genome"],
+    "qc": ["nCount_RNA", "nFeature_RNA", "n_counts", "n_genes", "percent.mt", "percent.mito",
+           "pct_counts_mt", "percent_mito", "percent.rb", "percent.ribo", "percent_ribo",
+           "percent.rp", "percent_total_sarscov2", "n_counts_sarscov2", "n_counts_total_sarscov2",
+           "percent_sarscov2", "pct_counts_in_top_", "nFeaturess_RNA_detected",
+           "nCount_decontXcounts", "nFeature_decontXcounts", "decontX_", "log10_total",
+           "log1p_n_genes", "log1p_total", "total_counts", "size_factors",
+           "scrublet_score", "doublet_class", "doublet_status", "is_marker_doublet",
+           "marker_doublet_type", "flag_BT_doublet", "flag_T_like", "flag_my",
+           "is_epithelial_like", "is_t_cell"],
+    "clustering": ["leiden", "RNA_snn", "seurat_clusters", "CHOIR_clusters",
+                   "over_clustering", "subcluster", "__reconstructed", "source_cluster",
+                   "schpl_qc", "leiden_query"],
+    "cell_cycle_score": ["Phase", "phase", "S.Score", "S_score", "G2M.Score", "G2M_score",
+                          "Score_B1", "Score_DC1", "Score_Epi1", "Score_My1", "Score_Plasma1",
+                          "Score_T1", "stress_score", "CD4_expr", "CD8A_expr", "CD8B_expr",
+                          "CD8_score", "CD4_score", "NK_score", "Naive_score", "Treg_score",
+                          "TRM_score", "Exhaustion_score", "cd4_cd8_by_score",
+                          "cd4_cd8_conflict", "Classical_Mono", "Intermediate_Mono",
+                          "NonClassical_Mono", "Macrophage_score", "Neutrophil_score",
+                          "mono_subtype_by_score", "conf_score"],
+    "cnmf_gep": ["dominant_gep", "dominant_GEP", "max_gep_usage", "gep_entropy",
+                  "GEP_", "LEIDEN_clusters_0_8"],
+    "entropy": ["entropy_"],
+    "schpl_merge": ["schpl_", "viz__", "predicted_L2", "query_subset",
+                     "cell_type_scarches_final", "cell_type_scarches_pred",
+                     "scarches_confidence", "scarches_margin"],
+    "pipeline_meta": ["lineage_family", "lineage_branch", "_index", "observation_joinid",
+                       "matched_sample", "concat_key", "_ct_lineage", "is_potentially_novel",
+                       "novelty_score", "annotation_status", "annot_action",
+                       "from_small_batch", "label_purity", "majority_voting"],
+}
+
+def classify_column(colname):
+    """Return family tag for a column."""
+    for family, keywords in FAMILY_KEYWORDS.items():
+        for kw in keywords:
+            if kw in colname or colname.startswith(kw):
+                return family
+    return "other"
+
+FAMILY_NAMES = {
+    "canonical_annotation": "Canonical 细胞类型注释",
+    "scanvi": "scVI/scANVI 注释层",
+    "celltypist": "CellTypist 注释层",
+    "original_annotation": "原始图谱/CELLxGENE 注释层",
+    "tissue_sample": "Tissue/Sample/Donor/Experiment 元数据",
+    "disease_specific": "Disease Extension 特有元数据",
+    "qc": "QC 指标",
+    "clustering": "Clustering 标签",
+    "cell_cycle_score": "Cell Cycle / Signature Scores",
+    "cnmf_gep": "cNMF / GEP 相关列",
+    "entropy": "Entropy / Diversity 指标",
+    "schpl_merge": "scHPL Merge 专用列",
+    "pipeline_meta": "Pipeline 管道元数据",
+    "other": "其他",
+}
+
+FAMILY_ORDER = ["canonical_annotation", "scanvi", "celltypist", "original_annotation",
+                "tissue_sample", "disease_specific", "qc", "clustering",
+                "cell_cycle_score", "cnmf_gep", "entropy", "schpl_merge",
+                "pipeline_meta", "other"]
+
+
+def build_col_table(columns):
+    """Build a markdown table string for a list of column dicts."""
+    lines = ["| 列名 | dtype | N Unique | Nulls | 示例值 |",
+             "|---|---:|---:|---|"]
+    for c in columns:
+        examples = ", ".join(c["examples"][:4]) if c["examples"] else "-"
+        if len(examples) > 120:
+            examples = examples[:117] + "..."
+        null_str = str(c["n_null"]) if c["n_null"] > 0 else "0"
+        lines.append(f"| `{c['name']}` | {c['dtype']} | {c['nunique']} | {null_str} | {examples} |")
+    return "\n".join(lines)
+
+
+def generate_category_md(cat_key, cat_info):
+    """Generate one category markdown file."""
+    lines = []
+    lines.append(f"# {cat_info['title']} — Obs 列清单")
+    lines.append("")
+    lines.append(f"> 自动生成于 {datetime.now().strftime('%Y-%m-%d %H:%M')} | "
+                 f"源文件: `docs/experiments/H5AD_HEALTHY_DISEASE_PATH_SUMMARY_20260531.md`")
+    lines.append("")
+    lines.append(cat_info["description"])
+    lines.append("")
+
+    for fkey in cat_info["files"]:
+        if fkey not in ALL:
+            lines.append(f"## {FILE_LABELS.get(fkey, fkey)}")
+            lines.append("")
+            lines.append(f"⚠️ 未在 JSON 中找到 `{fkey}`")
+            lines.append("")
+            continue
+
+        data = ALL[fkey]
+        if "error" in data:
+            lines.append(f"## {FILE_LABELS.get(fkey, fkey)}")
+            lines.append("")
+            lines.append(f"❌ 错误: `{data['error']}`")
+            lines.append("")
+            continue
+
+        label = FILE_LABELS.get(fkey, fkey)
+        shape = data["shape"]
+        cols = data["columns"]
+        lines.append(f"## {label}")
+        lines.append("")
+        lines.append(f"- **维度**: {shape[0]:,} cells × {shape[1]:,} genes")
+        lines.append(f"- **obs 列数**: {len(cols)}")
+        lines.append("")
+
+        # Group by family
+        families = {}
+        for c in cols:
+            fam = classify_column(c["name"])
+            families.setdefault(fam, []).append(c)
+
+        for fam_key in FAMILY_ORDER:
+            if fam_key not in families:
+                continue
+            fam_cols = families[fam_key]
+            fam_name = FAMILY_NAMES.get(fam_key, fam_key)
+            lines.append(f"### {fam_name} ({len(fam_cols)} 列)")
+            lines.append("")
+            lines.append(build_col_table(fam_cols))
+            lines.append("")
+
+    outpath = os.path.join(OUTDIR, f"obs_inventory_{cat_key}.md")
+    with open(outpath, "w") as f:
+        f.write("\n".join(lines))
+    return outpath
+
+
+# --- Generate cross-file comparison ---
+def generate_master_index():
+    """Generate master index markdown."""
+    lines = []
+    lines.append("# h5ad Obs 列清单 — 总索引")
+    lines.append("")
+    lines.append(f"> 自动生成于 {datetime.now().strftime('%Y-%m-%d %H:%M')} | "
+                 f"覆盖 13 个 h5ad 文件 | "
+                 f"源: `docs/experiments/H5AD_HEALTHY_DISEASE_PATH_SUMMARY_20260531.md`")
+    lines.append("")
+    lines.append("## 文件总览")
+    lines.append("")
+    lines.append("| # | 文件 Key | 类别 | 维度 (cells × genes) | Obs 列数 |")
+    lines.append("|---|---:|---:|---:|")
+
+    total = 0
+    for i, (fkey, label) in enumerate(FILE_LABELS.items(), 1):
+        data = ALL.get(fkey, {})
+        shape = data.get("shape", ["?", "?"])
+        ncols = data.get("n_cols", data.get("columns", None))
+        if isinstance(ncols, list):
+            ncols = len(ncols) if ncols else "?"
+        elif ncols is None:
+            ncols = "?"
+        cat = [k for k, v in CATEGORIES.items() if fkey in v["files"]]
+        cat_name = cat[0] if cat else "-"
+        lines.append(f"| {i} | `{fkey}` | {cat_name} | {shape[0]:,} × {shape[1]:,} | {ncols} |")
+
+    lines.append("")
+    lines.append("## 各分类清单文件")
+    lines.append("")
+    for cat_key, cat_info in CATEGORIES.items():
+        fname = f"obs_inventory_{cat_key}.md"
+        lines.append(f"- **[{cat_info['title']}]({fname})** — {cat_info['description']}")
+
+    lines.append("")
+    lines.append("## 跨文件列名统计")
+    lines.append("")
+    lines.append("以下统计基于 13 个 h5ad 文件中所有 obs 列名的并集。")
+
+    # Collect all column names across all files
+    all_cols = {}  # colname -> set of file keys
+    for fkey, data in ALL.items():
+        if "columns" not in data:
+            continue
+        for c in data["columns"]:
+            cname = c["name"]
+            all_cols.setdefault(cname, set()).add(fkey)
+
+    n_files = len([f for f in ALL if "columns" in ALL[f]])
+    lines.append(f"- **总文件数**: {n_files}")
+    lines.append(f"- **不同列名总数**: {len(all_cols)}")
+    lines.append("")
+
+    # Column frequency
+    # Shared by all files, shared by most, unique
+    shared_all = [c for c, files in all_cols.items() if len(files) == n_files]
+    shared_most = [c for c, files in all_cols.items() if len(files) >= n_files * 0.7 and len(files) < n_files]
+    unique = [c for c, files in all_cols.items() if len(files) == 1]
+
+    lines.append(f"### 所有 {n_files} 个文件共享的列 ({len(shared_all)} 列)")
+    lines.append("")
+    lines.append("| 列名 | 出现次数 | 分类 |")
+    lines.append("|---|---|")
+    for c in sorted(shared_all):
+        fam = classify_column(c)
+        lines.append(f"| `{c}` | {len(all_cols[c])} | {FAMILY_NAMES.get(fam, fam)} |")
+
+    lines.append("")
+    lines.append(f"### 仅在 1 个文件中出现的列 ({len(unique)} 列)")
+    lines.append("")
+    lines.append("| 列名 | 所属文件 | 分类 |")
+    lines.append("|---|---|")
+    for c in sorted(unique):
+        fkey = list(all_cols[c])[0]
+        fam = classify_column(c)
+        lines.append(f"| `{c}` | {FILE_LABELS.get(fkey, fkey)} | {FAMILY_NAMES.get(fam, fam)} |")
+
+    lines.append("")
+    lines.append(f"### 完整列名索引 (按字母序)")
+    lines.append("")
+    lines.append("| 列名 | 出现文件数 | 出现文件 |")
+    lines.append("|---|---|")
+    for c in sorted(all_cols.keys()):
+        files_list = sorted(all_cols[c])
+        file_labels = [FILE_LABELS.get(f, f) for f in files_list]
+        lines.append(f"| `{c}` | {len(files_list)} | {', '.join(file_labels[:3])}{'...' if len(file_labels) > 3 else ''} |")
+
+    outpath = os.path.join(OUTDIR, "obs_inventory_index.md")
+    with open(outpath, "w") as f:
+        f.write("\n".join(lines))
+    return outpath
+
+
+# --- Main ---
+if __name__ == "__main__":
+    paths = []
+    for cat_key, cat_info in CATEGORIES.items():
+        p = generate_category_md(cat_key, cat_info)
+        paths.append(p)
+        print(f"  ✓ {p}")
+
+    idx_path = generate_master_index()
+    paths.append(idx_path)
+    print(f"  ✓ {idx_path}")
+    print(f"\nDone. {len(paths)} files written to {OUTDIR}")

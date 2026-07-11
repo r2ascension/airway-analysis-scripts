@@ -1,0 +1,141 @@
+#!/usr/bin/env node
+
+const { spawnSync } = require("node:child_process");
+const fs = require("node:fs");
+
+function run(command, args, input) {
+  const result = spawnSync(command, args, {
+    cwd: process.cwd(),
+    encoding: "utf8",
+    input,
+  });
+  if (result.error || result.status !== 0) {
+    throw new Error((result.stderr || result.stdout || result.error?.message || command).trim());
+  }
+  return result.stdout;
+}
+
+function git(args) {
+  return run("git", args).trim();
+}
+
+function headersToArgs(headers) {
+  return Object.entries(headers || {}).flatMap(([name, value]) => ["-H", `${name}: ${value}`]);
+}
+
+function curlJson(url, headers, body) {
+  const output = run(
+    "curl",
+    [
+      "--http1.1",
+      "--fail-with-body",
+      "--silent",
+      "--show-error",
+      "--connect-timeout",
+      "20",
+      "--max-time",
+      "120",
+      "-X",
+      "POST",
+      ...headersToArgs(headers),
+      "--data-binary",
+      "@-",
+      url,
+    ],
+    JSON.stringify(body),
+  );
+  return output ? JSON.parse(output) : {};
+}
+
+function uploadObject(object, action) {
+  const status = run("curl", [
+    "--http1.1",
+    "--fail",
+    "--silent",
+    "--show-error",
+    "--connect-timeout",
+    "20",
+    "--max-time",
+    "300",
+    "-X",
+    "PUT",
+    ...headersToArgs(action.header),
+    "--upload-file",
+    object.path,
+    "--output",
+    "/dev/null",
+    "--write-out",
+    "%{http_code}",
+    action.href,
+  ]);
+  if (!/^20[01]$/.test(status)) {
+    throw new Error(`LFS upload for ${object.oid.slice(0, 12)} returned HTTP ${status}`);
+  }
+}
+
+function verifyObject(object, action) {
+  curlJson(action.href, action.header, { oid: object.oid, size: object.size });
+}
+
+function chunk(items, size) {
+  const batches = [];
+  for (let index = 0; index < items.length; index += size) {
+    batches.push(items.slice(index, index + size));
+  }
+  return batches;
+}
+
+const remote = git(["config", "--get", "remote.origin.url"]);
+const remoteMatch = remote.match(/^git@github\.com:([^/]+\/[^/]+)\.git$/);
+if (!remoteMatch) {
+  throw new Error(`Unsupported SSH origin for curl LFS upload: ${remote}`);
+}
+
+const branch = git(["branch", "--show-current"]);
+const auth = JSON.parse(
+  run("ssh", ["-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "github.com", "git-lfs-authenticate", remoteMatch[1], "upload"]),
+);
+const lfsObjects = git(["lfs", "ls-files", "-l"])
+  .split("\n")
+  .filter(Boolean)
+  .map((line) => {
+    const match = line.match(/^([a-f0-9]{64}) \* (.+)$/);
+    if (!match) {
+      throw new Error(`Unrecognized git lfs ls-files output: ${line}`);
+    }
+    return { oid: match[1], path: match[2], size: fs.statSync(match[2]).size };
+  });
+
+let uploaded = 0;
+for (const batch of chunk(lfsObjects, 100)) {
+  const response = curlJson(
+    `${auth.href}/objects/batch`,
+    {
+      Authorization: auth.header.Authorization,
+      Accept: "application/vnd.git-lfs+json",
+      "Content-Type": "application/vnd.git-lfs+json",
+    },
+    {
+      operation: "upload",
+      transfers: ["basic"],
+      ref: { name: `refs/heads/${branch}` },
+      objects: batch.map(({ oid, size }) => ({ oid, size })),
+    },
+  );
+  const responses = new Map((response.objects || []).map((item) => [item.oid, item]));
+  for (const object of batch) {
+    const item = responses.get(object.oid);
+    if (!item || item.error) {
+      throw new Error(`LFS batch rejected ${object.oid.slice(0, 12)}: ${item?.error?.message || "missing response"}`);
+    }
+    if (item.actions?.upload) {
+      uploadObject(object, item.actions.upload);
+      if (item.actions.verify) {
+        verifyObject(object, item.actions.verify);
+      }
+      uploaded += 1;
+    }
+  }
+}
+
+console.log(`LFS_CURL_PUSH_OK objects=${lfsObjects.length} uploaded=${uploaded}`);
